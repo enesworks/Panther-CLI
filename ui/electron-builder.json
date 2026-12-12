@@ -1,0 +1,51 @@
+{
+  "appId": "com.panter.stealth",
+  "productName": "Panter Stealth",
+  "copyright": "Copyright © 2026 Panther CLI contributors",
+  "directories": {
+    "output": "release"
+  },
+  "files": [
+    "dist",
+    "dist-electron"
+  ],
+  "extraResources": [
+    {
+      "from": "resources/bin",
+      "to": "bin"
+    },
+    {
+      "from": "resources/logo.png",
+      "to": "resources/logo.png"
+    }
+  ],
+  "win": {
+    "target": [
+      {
+        "target": "nsis",
+        "arch": [
+          "x64"
+        ]
+      },
+      {
+        "target": "portable",
+        "arch": [
+          "x64"
+        ]
+      }
+    ],
+    "icon": "resources/logo.png",
+    "requestedExecutionLevel": "requireAdministrator"
+  },
+  "nsis": {
+    "oneClick": false,
+    "allowToChangeInstallationDirectory": true,
+    "createDesktopShortcut": true,
+    "createStartMenuShortcut": true,
+    "artifactName": "Panter-Stealth-Setup-${version}.${ext}"
+  },
+  "portable": {
+    "artifactName": "Panter-Stealth-Portable-${version}.${ext}",
+    "requestExecutionLevel": "admin"
+  }
+}

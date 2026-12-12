@@ -1,0 +1,36 @@
+{
+  "name": "panter-stealth",
+  "productName": "Panter Stealth",
+  "author": "Panther CLI contributors",
+  "version": "1.0.1",
+  "description": "Panter Stealth - Ultra-fast DPI Bypass & Anti-Censorship Client",
+  "main": "dist-electron/main/index.js",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "package": "tsc && vite build && electron-builder",
+    "build:electron": "tsc -p tsconfig.node.json"
+  },
+  "dependencies": {
+    "lucide-react": "^1.16.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.5.4",
+    "@types/react": "^18.3.5",
+    "@types/react-dom": "^18.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "autoprefixer": "^10.4.20",
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
+    "postcss": "^8.4.47",
+    "tailwindcss": "^3.4.11",
+    "typescript": "^5.6.2",
+    "vite": "^8.4.2",
+    "vite-plugin-electron": "^1.2.0",
+    "vite-plugin-electron-renderer": "^1.0.0"
+  },
+  "type": "module",
+  "license": "MIT"
+}

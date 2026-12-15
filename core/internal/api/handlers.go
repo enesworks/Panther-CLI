@@ -44,7 +44,7 @@ func (s *Server) HandleStatus(w http.ResponseWriter, r *http.Request) {
 
 	resp := StatusResponse{
 		Running:     s.engine.IsRunning(),
-		Version:     "1.0.1",
+		Version:     "1.0.2",
 		UptimeSec:   int64(time.Since(s.startTime).Seconds()),
 		Stats:       stats,
 		Config:      cfg,

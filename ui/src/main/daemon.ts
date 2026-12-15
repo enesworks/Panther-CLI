@@ -1,4 +1,5 @@
-import { ChildProcess, spawn, execSync } from 'child_process';
+import { ChildProcess, spawn } from 'child_process';
+import { randomBytes } from 'node:crypto';
 import * as path from 'path';
 import * as fs from 'fs';
 import * as http from 'http';
@@ -10,19 +11,9 @@ const __dirname = path.dirname(__filename);
 
 export class DaemonManager {
   private process: ChildProcess | null = null;
-  private readonly port: number = 18231;
+  private session: { port: number; token: string } | null = null;
 
   public async ensureDaemonRunning(): Promise<boolean> {
-    const isAlive = await this.pingAPI();
-    if (isAlive) {
-      console.log('[Daemon] panter-core is already running on port', this.port);
-      return true;
-    }
-
-    return this.startDaemon();
-  }
-
-  public async startDaemon(): Promise<boolean> {
     const isDev = !app.isPackaged;
     
     let exePath = '';
@@ -63,107 +54,82 @@ export class DaemonManager {
 
     console.log('[Daemon] Starting panter-core at:', exePath);
 
-    // 1. Direct spawn (instant & completely silent when running elevated)
-    try {
-      this.process = spawn(exePath, [`-port=${this.port}`, `-parent-pid=${process.pid}`], {
-        cwd: exeDir,
-        detached: false,
-        stdio: 'ignore',
-        windowsHide: true,
-      });
+    if (this.process) return !!this.session;
+    const secret = randomBytes(32);
+    const child = spawn(exePath, ['-port=0', '-parent-pid=' + process.pid], {
+      cwd: exeDir,
+      stdio: ['pipe', 'pipe', 'ignore'],
+      windowsHide: true,
+    });
+    this.process = child;
 
-      for (let i = 0; i < 6; i++) {
-        await new Promise((r) => setTimeout(r, 250));
-        if (await this.pingAPI()) {
-          console.log('[Daemon] panter-core started directly and listening on port', this.port);
-          return true;
-        }
-      }
-    } catch (err) {
-      console.warn('[Daemon] Direct spawn error:', err);
-    }
-
-    // 2. Fallback: Request Administrator elevation via hidden PowerShell RunAs
-    console.log('[Daemon] Launching elevated fallback with Administrator privileges...');
+    // Only trust the port announced by this child after it has bound its listener.
     return new Promise((resolve) => {
-      const psScript = `Start-Process -FilePath "${exePath}" -ArgumentList "-port=${this.port} -parent-pid=${process.pid}" -WorkingDirectory "${exeDir}" -Verb RunAs -WindowStyle Hidden`;
-      const child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', psScript], {
-        windowsHide: true,
-        stdio: 'ignore',
-      });
-
-      child.on('close', async () => {
-        // Poll for up to 6 seconds for the elevated backend to start listening
-        for (let i = 0; i < 12; i++) {
-          await new Promise((r) => setTimeout(r, 500));
-          const alive = await this.pingAPI();
-          if (alive) {
-            console.log('[Daemon] Elevated panter-core is active and listening on port', this.port);
-            resolve(true);
-            return;
-          }
+      const timer = setTimeout(fail, 10000);
+      function fail() {
+        clearTimeout(timer);
+        child.kill();
+        resolve(false);
+      }
+      child.once('error', fail);
+      child.stdin.once('error', fail);
+      child.once('close', () => {
+        clearTimeout(timer);
+        if (this.process === child) {
+          this.session = null;
+          this.process = null;
         }
         resolve(false);
       });
-
-      child.on('error', (err) => {
-        console.error('[Daemon] Elevation error:', err);
-        resolve(false);
+      let line = '';
+      child.stdout.setEncoding('utf8');
+      child.stdout.on('data', (chunk: string) => {
+        line += chunk;
+        if (line.length > 6) return fail();
+        if (!line.endsWith('\n')) return;
+        const port = Number(line.trim());
+        if (!Number.isInteger(port) || port < 1 || port > 65535) return fail();
+        clearTimeout(timer);
+        this.session = { port, token: secret.toString('hex') };
+        resolve(true);
       });
+      child.stdin.end(secret);
+    });
+  }
+
+  public request(endpoint: string, method = 'GET'): Promise<unknown> {
+    const session = this.session;
+    if (!session) return Promise.resolve({ success: false, error: 'Core unavailable' });
+    return new Promise((resolve) => {
+      const fail = () => resolve({ success: false, error: 'Core request failed' });
+      const req = http.request({
+        hostname: '127.0.0.1',
+        port: session.port,
+        path: endpoint,
+        method,
+        headers: { Authorization: 'Bearer ' + session.token },
+        timeout: endpoint === '/v1/shutdown' ? 1500 : 10000,
+      }, (res) => {
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => { body += chunk; });
+        res.on('error', fail);
+        res.on('end', () => {
+          try { resolve(JSON.parse(body)); } catch { fail(); }
+        });
+      });
+      req.on('error', fail);
+      req.on('timeout', () => req.destroy(new Error('Timeout')));
+      req.end();
     });
   }
 
   public async stopDaemon(): Promise<void> {
-    console.log('[Daemon] Sending graceful shutdown signal to panter-core...');
-    await new Promise<void>((resolve) => {
-      const req = http.request({
-        hostname: '127.0.0.1',
-        port: this.port,
-        path: '/v1/shutdown',
-        method: 'POST',
-        timeout: 1000,
-      }, (res) => {
-        console.log('[Daemon] Core shutdown response:', res.statusCode);
-        resolve();
-      });
-      req.on('error', () => resolve());
-      req.on('timeout', () => {
-        req.destroy();
-        resolve();
-      });
-      req.end();
-    });
-
-    if (this.process) {
-      try {
-        this.process.kill();
-      } catch {
-        // Ignore
-      }
-      this.process = null;
-    }
-
-    // Short grace period
-    await new Promise((r) => setTimeout(r, 200));
-
-    // Fallback synchronous force kill using taskkill
-    try {
-      execSync('taskkill.exe /F /IM panter-core.exe /T', { stdio: 'ignore' });
-    } catch {
-      // Ignore
-    }
-  }
-
-  public pingAPI(): Promise<boolean> {
-    return new Promise((resolve) => {
-      const req = http.get(`http://127.0.0.1:${this.port}/v1/status`, (res) => {
-        resolve(res.statusCode === 200);
-      });
-      req.on('error', () => resolve(false));
-      req.setTimeout(1000, () => {
-        req.destroy();
-        resolve(false);
-      });
-    });
+    const child = this.process;
+    if (!child) return;
+    await this.request('/v1/shutdown', 'POST');
+    this.session = null;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    if (child.exitCode === null) child.kill();
   }
 }

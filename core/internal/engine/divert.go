@@ -331,7 +331,7 @@ func (e *Engine) processClientHello(handle Handle, raw []byte, addr *WinDivertAd
 	}
 
 	// ClientHello larger than this segment: hold it until the rest arrives.
-	if need := tlsRecordNeed(parsed.Payload); need > len(parsed.Payload) && parsed.Payload[5] == tlsHandshakeClientHello {
+	if need := tlsRecordNeed(parsed.Payload); len(parsed.Payload) >= 6 && need <= 5+maxTLSPlaintext && need > len(parsed.Payload) && parsed.Payload[5] == tlsHandshakeClientHello {
 		e.rsm.start(parsed, addr, need)
 		atomic.AddUint64(&e.hellosHeld, 1)
 		return
@@ -387,7 +387,8 @@ func (e *Engine) sendHello(handle Handle, parsed *ParsedPacket, addr *WinDivertA
 	cfg := e.config
 	e.mu.RUnlock()
 
-	if len(cfg.ExcludeDomains) > 0 && CheckIfHostMatches(tlsInfo.SNI, cfg.ExcludeDomains) {
+	if !CheckIfHostMatches(tlsInfo.SNI, cfg.IncludeDomains) ||
+		(len(cfg.ExcludeDomains) > 0 && CheckIfHostMatches(tlsInfo.SNI, cfg.ExcludeDomains)) {
 		sendOriginals()
 		return
 	}

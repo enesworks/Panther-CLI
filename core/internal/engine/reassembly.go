@@ -126,12 +126,8 @@ func (r *helloReassembler) expired(now time.Time) []*pendingHello {
 	var out []*pendingHello
 	for k, ph := range r.pending {
 		if now.After(ph.deadline) {
-			info := ParseClientHello(append(append([]byte(nil), ph.payload...), make([]byte, ph.need)...))
-			sni := ""
-			if info != nil {
-				sni = info.SNI
-			}
-			d := fmt.Sprintf("%s:%d sni=%s got=%d need=%d segs=%d first=%d", ipString(k.dst), k.dport, sni, len(ph.payload), ph.need, len(ph.raws), ph.maxSeg) + fmt.Sprintf(" mism=%v", ph.mismatch)
+			// Never infer a hostname from an incomplete record.
+			d := fmt.Sprintf("%s:%d got=%d need=%d segs=%d first=%d", ipString(k.dst), k.dport, len(ph.payload), ph.need, len(ph.raws), ph.maxSeg) + fmt.Sprintf(" mism=%v", ph.mismatch)
 			r.lastExpired = append(r.lastExpired, d)
 			if len(r.lastExpired) > 10 {
 				r.lastExpired = r.lastExpired[1:]

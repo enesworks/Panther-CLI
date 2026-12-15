@@ -116,7 +116,10 @@ function createWindow(): BrowserWindow {
     },
   });
 
-  if (process.env.VITE_DEV_SERVER_URL) {
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  mainWindow.webContents.on('will-navigate', (event) => event.preventDefault());
+
+  if (!app.isPackaged && process.env.VITE_DEV_SERVER_URL) {
     mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL);
   } else {
     const htmlCandidates = [
@@ -162,28 +165,10 @@ function createWindow(): BrowserWindow {
   return mainWindow;
 }
 
-// REST API Helpers
-const API_URL = 'http://127.0.0.1:18231';
-
-async function fetchAPI(endpoint: string, options: RequestInit = {}) {
-  try {
-    const res = await fetch(`${API_URL}${endpoint}`, {
-      ...options,
-      headers: {
-        'Content-Type': 'application/json',
-        ...(options.headers || {}),
-      },
-    });
-    return await res.json();
-  } catch (err: any) {
-    return { success: false, error: err.message || 'API connection failed' };
-  }
-}
-
 // Register IPC handlers
-ipcMain.handle('api:getStatus', () => fetchAPI('/v1/status'));
-ipcMain.handle('api:startService', () => fetchAPI('/v1/start', { method: 'POST' }));
-ipcMain.handle('api:stopService', () => fetchAPI('/v1/stop', { method: 'POST' }));
+ipcMain.handle('api:getStatus', () => daemonManager.request('/v1/status'));
+ipcMain.handle('api:startService', () => daemonManager.request('/v1/start', 'POST'));
+ipcMain.handle('api:stopService', () => daemonManager.request('/v1/stop', 'POST'));
 
 ipcMain.on('window:hide', () => {
   quitGracefully();
@@ -278,13 +263,6 @@ async function quitGracefully() {
     await daemonManager.stopDaemon();
   } catch (err) {
     console.error('[App] Error during daemon stop:', err);
-  }
-
-  // Force kill any remaining panter-core processes
-  try {
-    execSync('taskkill.exe /F /IM panter-core.exe /T', { stdio: 'ignore' });
-  } catch {
-    // Ignore
   }
 
   app.exit(0);

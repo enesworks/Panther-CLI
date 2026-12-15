@@ -3,7 +3,9 @@ package main
 import (
 	"flag"
 	"fmt"
+	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -23,7 +25,16 @@ func main() {
 	parentPid := flag.Int("parent-pid", 0, "Parent process PID to monitor")
 	flag.Parse()
 
-	log.Printf("[Panter Core] Initializing on 127.0.0.1:%d ...", *port)
+	// The parent sends a fresh 256-bit secret over the inherited stdin pipe.
+	var secret [32]byte
+	if _, err := io.ReadFull(os.Stdin, secret[:]); err != nil {
+		log.Fatal("Missing API session secret")
+	}
+	listener, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", *port))
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer listener.Close()
 
 	// Initialize Engine
 	cfg := engine.DefaultConfig()
@@ -73,8 +84,7 @@ func main() {
 	// Initialize API Server
 	apiServer := api.NewServer(eng, dnsClient)
 	httpServer := &http.Server{
-		Addr:         fmt.Sprintf("127.0.0.1:%d", *port),
-		Handler:      apiServer.Router(),
+		Handler:      apiServer.Router(secret),
 		ReadTimeout:  10 * time.Second,
 		WriteTimeout: 10 * time.Second,
 	}
@@ -84,8 +94,10 @@ func main() {
 	signal.Notify(stopChan, os.Interrupt, syscall.SIGTERM)
 
 	go func() {
-		log.Printf("[Panter Core] API server listening at http://127.0.0.1:%d", *port)
-		if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		if _, err := fmt.Fprintln(os.Stdout, listener.Addr().(*net.TCPAddr).Port); err != nil {
+			log.Fatal(err)
+		}
+		if err := httpServer.Serve(listener); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("[Panter Core] HTTP server error: %v", err)
 		}
 	}()

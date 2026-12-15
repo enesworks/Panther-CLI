@@ -16,6 +16,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 
 Derleme komutu, Go testlerini çalıştırır, kilitli npm bağımlılıklarını kurar ve WinDivert 2.2.2 arşivini indirip SHA-256 ile doğrular. Kurulum ve taşınabilir EXE dosyaları `ui/release/` dizinine yazılır.
 
+## Yerel API oturumu
+
+Electron her başlatmada 32 rastgele baytı çekirdeğin standart girişine ham olarak yazar. Çekirdek `-port=0` ile yalnızca `127.0.0.1` üzerinde boş bir port açar ve port numarasını standart çıkışa tek satır olarak yazar. Tüm API çağrıları `Authorization: Bearer <anahtar>` başlığını gerektirir. Anahtar bu 32 baytın küçük harfli onaltılık gösterimidir. Anahtarı günlük dosyalarına veya komut satırına yazmayın.
+
+Çekirdeği ayrı başlatan istemciler de bu protokolü uygulamalıdır. Eski arayüz ve yeni çekirdek birlikte çalışmaz.
+
 ## Lisans
 
 Proje [MIT](LICENSE) lisanslıdır. Dağıtım ayrı lisans bildirimiyle birlikte [WinDivert 2.2.2](https://github.com/basil00/WinDivert/tree/v2.2.2) sürücüsünü ve DLL'ini içerir. Bunlar WinDivert'in [lisans koşullarına](https://reqrypt.org/windivert-doc.html#license) tabidir.

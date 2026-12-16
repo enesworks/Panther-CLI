@@ -24,5 +24,8 @@
   "unitDayFull": "Gün",
   "autoStopDisabled": "Kapalı (Süre girilmedi)",
   "autoStopHint": "sonra otomatik kesilir",
-  "startTimer": "Başlat"
+  "startTimer": "Başlat",
+  "startError": "Başlatılamadı: uygulamayı yönetici olarak açın ve antivirüsün WinDivert sürücüsünü engellemediğinden emin olun.",
+  "smartMode": "Akıllı Mod",
+  "smartModeHint": "Bir site engellenirse otomatik olarak başka yöntem dener"
 }

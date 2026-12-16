@@ -24,5 +24,8 @@
   "unitDayFull": "Días",
   "autoStopDisabled": "Desactivado (Sin tiempo)",
   "autoStopHint": "después se desconecta auto",
-  "startTimer": "Iniciar"
+  "startTimer": "Iniciar",
+  "startError": "No se pudo iniciar: ejecute la aplicación como administrador y asegúrese de que el antivirus no bloquee el controlador WinDivert.",
+  "smartMode": "Modo inteligente",
+  "smartModeHint": "Prueba otro método automáticamente si un sitio está bloqueado"
 }

@@ -24,5 +24,8 @@
   "unitDayFull": "天",
   "autoStopDisabled": "关闭 (未设置时间)",
   "autoStopHint": "后将自动断开",
-  "startTimer": "启动"
+  "startTimer": "启动",
+  "startError": "无法启动：请以管理员身份运行应用，并确认杀毒软件没有拦截 WinDivert 驱动。",
+  "smartMode": "智能模式",
+  "smartModeHint": "网站被封锁时自动尝试其他方法"
 }

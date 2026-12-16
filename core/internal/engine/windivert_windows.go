@@ -5,7 +5,9 @@ package engine
 import (
 	"errors"
 	"fmt"
+	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sync"
 	"syscall"
@@ -142,4 +144,12 @@ func DivertCalcChecksums(packet []byte, addr *WinDivertAddress, flags uint64) {
 		uintptr(unsafe.Pointer(addr)),
 		uintptr(flags),
 	)
+}
+// flushSystemDNS empties the Windows DNS client cache.
+func flushSystemDNS() {
+	cmd := exec.Command("ipconfig", "/flushdns")
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000} // CREATE_NO_WINDOW
+	if err := cmd.Run(); err != nil {
+		log.Printf("[Engine] DNS cache flush failed: %v", err)
+	}
 }

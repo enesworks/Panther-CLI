@@ -97,7 +97,7 @@ export class DaemonManager {
     });
   }
 
-  public request(endpoint: string, method = 'GET'): Promise<unknown> {
+  public request(endpoint: string, method = 'GET', body?: unknown): Promise<unknown> {
     const session = this.session;
     if (!session) return Promise.resolve({ success: false, error: 'Core unavailable' });
     return new Promise((resolve) => {
@@ -107,7 +107,10 @@ export class DaemonManager {
         port: session.port,
         path: endpoint,
         method,
-        headers: { Authorization: 'Bearer ' + session.token },
+        headers: {
+          Authorization: 'Bearer ' + session.token,
+          ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+        },
         timeout: endpoint === '/v1/shutdown' ? 1500 : 10000,
       }, (res) => {
         let body = '';
@@ -120,7 +123,7 @@ export class DaemonManager {
       });
       req.on('error', fail);
       req.on('timeout', () => req.destroy(new Error('Timeout')));
-      req.end();
+      req.end(body === undefined ? undefined : JSON.stringify(body));
     });
   }
 

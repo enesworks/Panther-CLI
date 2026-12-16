@@ -18,7 +18,21 @@ import (
 const dnsFilter = "outbound and !loopback and udp.DstPort == 53"
 
 // IP-literal endpoints: resolving the resolver must not loop through this proxy.
-var dohEndpoints = []string{"https://1.1.1.1/dns-query", "https://1.0.0.1/dns-query"}
+// Two providers, so one being slow, throttled or down does not fall back to the ISP.
+var dohEndpoints = []string{
+	"https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query",
+	"https://1.0.0.1/dns-query", "https://8.8.4.4/dns-query",
+}
+
+const (
+	// dohHedge is how long an endpoint may take before the next one is asked as well.
+	dohHedge = 300 * time.Millisecond
+	// dohTimeout stays under the Windows resolver's own retry schedule.
+	dohTimeout = 2500 * time.Millisecond
+	// dohHealthy: after a recent DoH success, a failed query is dropped (the resolver
+	// retries) instead of being leaked to the ISP resolver, which answers with block pages.
+	dohHealthy = 2 * time.Minute
+)
 
 var dohClient = &http.Client{
 	Timeout: 4 * time.Second,
@@ -31,31 +45,80 @@ var dohClient = &http.Client{
 	},
 }
 
-// dohExchange sends a wire-format DNS query (RFC 8484) and returns the wire-format answer.
+// dohExchange sends a wire-format DNS query (RFC 8484) and returns the first valid
+// wire-format answer. Endpoints are tried in order; a slow or failed one does not wait
+// for its timeout before the next is asked.
 func dohExchange(ctx context.Context, query []byte) ([]byte, error) {
+	return hedge(ctx, dohEndpoints, dohHedge, func(ctx context.Context, ep string) ([]byte, error) {
+		return dohOnce(ctx, ep, query)
+	})
+}
+
+func dohOnce(ctx context.Context, ep string, query []byte) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ep, bytes.NewReader(query))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/dns-message")
+	req.Header.Set("Accept", "application/dns-message")
+	resp, err := dohClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 65535))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK || len(body) < 12 || !bytes.Equal(body[:2], query[:2]) {
+		return nil, io.ErrUnexpectedEOF
+	}
+	return body, nil
+}
+
+// hedge starts try on the first endpoint and on the next one each time an attempt fails
+// or delay passes without an answer. It returns the first success.
+func hedge(ctx context.Context, eps []string, delay time.Duration, try func(context.Context, string) ([]byte, error)) ([]byte, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel() // stops the attempts still running
+	type result struct {
+		b   []byte
+		err error
+	}
+	ch := make(chan result, len(eps))
+	next, inflight := 0, 0
+	launch := func() {
+		ep := eps[next]
+		next++
+		inflight++
+		go func() {
+			b, err := try(ctx, ep)
+			ch <- result{b, err}
+		}()
+	}
+	launch()
+	t := time.NewTimer(delay)
+	defer t.Stop()
 	var lastErr error
-	for _, ep := range dohEndpoints {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, ep, bytes.NewReader(query))
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("Content-Type", "application/dns-message")
-		req.Header.Set("Accept", "application/dns-message")
-		resp, err := dohClient.Do(req)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		body, err := io.ReadAll(io.LimitReader(resp.Body, 65535))
-		resp.Body.Close()
-		if err != nil || resp.StatusCode != http.StatusOK || len(body) < 12 {
-			lastErr = err
-			if lastErr == nil {
-				lastErr = io.ErrUnexpectedEOF
+	for inflight > 0 {
+		select {
+		case r := <-ch:
+			inflight--
+			if r.err == nil {
+				return r.b, nil
 			}
-			continue
+			lastErr = r.err
+			if next < len(eps) {
+				launch()
+			}
+		case <-t.C:
+			if next < len(eps) {
+				launch()
+				t.Reset(delay)
+			}
+		case <-ctx.Done():
+			return nil, ctx.Err()
 		}
-		return body, nil
 	}
 	return nil, lastErr
 }
@@ -174,14 +237,18 @@ func (e *Engine) dnsLoop(ctx context.Context, handle Handle) {
 		}
 		go func(addr WinDivertAddress) {
 			defer func() { <-sem }()
-			qctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+			qctx, cancel := context.WithTimeout(ctx, dohTimeout)
 			answer, err := dohExchange(qctx, query)
 			cancel()
-			if err != nil || len(answer) < 2 || !bytes.Equal(answer[:2], query[:2]) {
+			if err != nil {
 				atomic.AddUint64(&e.dnsFailed, 1)
-				DivertSend(handle, pkt, &addr)
+				if time.Since(time.Unix(0, e.dohOKAt.Load())) < dohHealthy {
+					return // DoH works: let the resolver retry rather than ask the ISP
+				}
+				DivertSend(handle, pkt, &addr) // DoH unreachable: keep name resolution working
 				return
 			}
+			e.dohOKAt.Store(time.Now().UnixNano())
 			reply := buildDNSReply(pkt, ipHdr, answer)
 			in := addr
 			in.SetOutbound(false)

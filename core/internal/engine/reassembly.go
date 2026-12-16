@@ -16,6 +16,19 @@ import (
 
 const pendingTimeout = 300 * time.Millisecond
 
+// A ClientHello the server did not acknowledge is retransmitted by the client in one
+// piece. Each sent hello is remembered so its retransmissions get the same cuts instead
+// of exposing the hostname to DPI.
+const recentTimeout = 10 * time.Second
+
+const maxRecentEntries = 4096
+
+type sentHello struct {
+	start, end uint32   // stream range of the ClientHello
+	cuts       []uint32 // sequence numbers where it was cut
+	deadline   time.Time
+}
+
 type flowKey struct {
 	src, dst [16]byte
 	sport    uint16
@@ -37,12 +50,13 @@ type pendingHello struct {
 type helloReassembler struct {
 	mu      sync.Mutex
 	pending map[flowKey]*pendingHello
+	recent  map[flowKey]*sentHello
 
 	lastExpired []string // diagnostics: most recent expired entries
 }
 
 func newHelloReassembler() *helloReassembler {
-	return &helloReassembler{pending: make(map[flowKey]*pendingHello)}
+	return &helloReassembler{pending: make(map[flowKey]*pendingHello), recent: make(map[flowKey]*sentHello)}
 }
 
 func keyOf(p *ParsedPacket) flowKey {
@@ -99,6 +113,10 @@ func (r *helloReassembler) feed(raw []byte) (consumed bool, done *pendingHello) 
 		return false, nil
 	}
 	if p.SeqNum != ph.nextSeq {
+		// Retransmission of a segment that is still held: the original goes out later.
+		if rel := p.SeqNum - ph.first.SeqNum; int32(rel) >= 0 && rel+uint32(len(p.Payload)) <= ph.nextSeq-ph.first.SeqNum {
+			return true, nil
+		}
 		// Data past the ClientHello means the held segment was only a retransmission
 		// of a hello that already went out: release it on the next flush tick.
 		if rel := int32(p.SeqNum - ph.first.SeqNum); rel >= int32(ph.need) {
@@ -124,6 +142,11 @@ func (r *helloReassembler) expired(now time.Time) []*pendingHello {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var out []*pendingHello
+	for k, h := range r.recent {
+		if now.After(h.deadline) {
+			delete(r.recent, k)
+		}
+	}
 	for k, ph := range r.pending {
 		if now.After(ph.deadline) {
 			// Never infer a hostname from an incomplete record.
@@ -252,4 +275,78 @@ func ipString(b [16]byte) string {
 		return net.IP(b[:4]).String()
 	}
 	return net.IP(b[:]).String()
+}
+
+// remember records how a ClientHello was cut, for its retransmissions.
+func (r *helloReassembler) remember(p *ParsedPacket, points []int) {
+	h := &sentHello{start: p.SeqNum, end: p.SeqNum + uint32(len(p.Payload)), deadline: time.Now().Add(recentTimeout)}
+	for _, pt := range points {
+		h.cuts = append(h.cuts, p.SeqNum+uint32(pt))
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.recent) >= maxRecentEntries {
+		r.recent = make(map[flowKey]*sentHello)
+	}
+	r.recent[keyOf(p)] = h
+}
+
+// retransmit returns the packet and its cut points if raw resends part of a remembered
+// ClientHello. The cut list is empty when no cut falls inside this segment.
+func (r *helloReassembler) retransmit(raw []byte) (*ParsedPacket, []int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.recent) == 0 {
+		return nil, nil
+	}
+	p, err := ParsePacket(raw)
+	if err != nil {
+		return nil, nil
+	}
+	h := r.recent[keyOf(p)]
+	if h == nil || p.SeqNum-h.start >= h.end-h.start {
+		return nil, nil
+	}
+	var pts []int
+	for _, c := range h.cuts {
+		if rel := int(int32(c - p.SeqNum)); rel > 0 && rel < len(p.Payload) {
+			pts = append(pts, rel)
+		}
+	}
+	return p, pts
+}
+
+// locateSNIPartial finds the hostname in the first segment of a ClientHello whose rest
+// never arrived. It tolerates truncation and returns a length clipped to the segment.
+func locateSNIPartial(b []byte) (off, n int) {
+	o := 5 + 4 + 2 + 32 // record header, handshake header, version, random
+	if len(b) < o+1 || b[0] != tlsContentTypeHandshake || b[5] != tlsHandshakeClientHello {
+		return 0, 0
+	}
+	o += 1 + int(b[o]) // session id
+	if len(b) < o+2 {
+		return 0, 0
+	}
+	o += 2 + int(binary.BigEndian.Uint16(b[o:])) // cipher suites
+	if len(b) < o+1 {
+		return 0, 0
+	}
+	o += 1 + int(b[o]) + 2 // compression methods, extensions length
+	for o+4 <= len(b) {
+		typ := binary.BigEndian.Uint16(b[o:])
+		l := int(binary.BigEndian.Uint16(b[o+2:]))
+		o += 4
+		if typ == tlsExtServerName {
+			if o+5 > len(b) {
+				return 0, 0
+			}
+			off, n = o+5, int(binary.BigEndian.Uint16(b[o+3:]))
+			if off+n > len(b) {
+				n = len(b) - off
+			}
+			return off, n
+		}
+		o += l
+	}
+	return 0, 0
 }

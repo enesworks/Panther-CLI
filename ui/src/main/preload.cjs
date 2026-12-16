@@ -6,6 +6,7 @@ if (contextBridge && contextBridge.exposeInMainWorld) {
     startService: () => ipcRenderer.invoke('api:startService'),
     stopService: () => ipcRenderer.invoke('api:stopService'),
     updateConfig: (cfg) => ipcRenderer.invoke('api:updateConfig', cfg),
+    setSmartMode: (enable) => ipcRenderer.invoke('api:setSmartMode', enable),
     resolveDNS: (domain) => ipcRenderer.invoke('api:resolveDNS', domain),
     hideWindow: () => ipcRenderer.send('window:hide'),
     quitApp: () => ipcRenderer.send('app:quit'),

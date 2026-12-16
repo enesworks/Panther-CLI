@@ -24,5 +24,8 @@
   "unitDayFull": "أيام",
   "autoStopDisabled": "إيقاف (لم يُحدد وقت)",
   "autoStopHint": "ثم يُفصل تلقائياً",
-  "startTimer": "بدء"
+  "startTimer": "بدء",
+  "startError": "تعذر التشغيل: شغّل التطبيق كمسؤول وتأكد من أن برنامج مكافحة الفيروسات لا يحظر برنامج تشغيل WinDivert.",
+  "smartMode": "الوضع الذكي",
+  "smartModeHint": "يجرب طريقة أخرى تلقائيًا عند حظر موقع"
 }

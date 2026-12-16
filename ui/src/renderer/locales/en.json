@@ -24,5 +24,8 @@
   "unitDayFull": "Days",
   "autoStopDisabled": "Off (No duration set)",
   "autoStopHint": "later auto disconnects",
-  "startTimer": "Start"
+  "startTimer": "Start",
+  "startError": "Could not start: run the app as administrator and make sure your antivirus is not blocking the WinDivert driver.",
+  "smartMode": "Smart Mode",
+  "smartModeHint": "Tries another method automatically when a site is blocked"
 }

@@ -129,6 +129,7 @@ type ConfigUpdateRequest struct {
 	BlockQUIC      *bool    `json:"block_quic,omitempty"`
 	AutoFake       *bool    `json:"auto_fake,omitempty"`
 	DNSProtect     *bool    `json:"dns_protect,omitempty"`
+	SmartMode      *bool    `json:"smart_mode,omitempty"`
 }
 
 func (s *Server) HandleConfig(w http.ResponseWriter, r *http.Request) {
@@ -170,6 +171,9 @@ func (s *Server) HandleConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.BlockQUIC != nil {
 		cfg.BlockQUIC = *req.BlockQUIC
+	}
+	if req.SmartMode != nil {
+		cfg.SmartMode = *req.SmartMode
 	}
 	if req.FakeDomains != nil {
 		cfg.FakeDomains = req.FakeDomains

@@ -100,10 +100,10 @@ func buildSendSequence(p *ParsedPacket, info *TLSInfo, cfg EngineConfig, fragmen
 	if cfg.Fooling == FoolTTL {
 		var ok bool
 		if ttl, ok = decoyTTL(cfg, listed, hops); !ok {
-			return fragments, 0
+			return ordered, 0 // no safe decoy: keep the segment order trick
 		}
 	} else if !listed {
-		return fragments, 0
+		return ordered, 0
 	}
 
 	var fake []byte

@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"sync"
 	"sync/atomic"
@@ -22,6 +23,7 @@ type EngineConfig struct {
 	BlockQUIC         bool     `json:"block_quic"`   // drop HTTP/3 so browsers fall back to TCP
 	AutoFake          bool     `json:"auto_fake"`    // decoys for unlisted hosts when hop distance is safe
 	DNSProtect        bool     `json:"dns_protect"`  // answer all DNS queries over DNS-over-HTTPS
+	SmartMode         bool     `json:"smart_mode"`   // switch bypass method per site when one gets blocked
 }
 
 func DefaultConfig() EngineConfig {
@@ -36,6 +38,7 @@ func DefaultConfig() EngineConfig {
 		BlockQUIC:         true,
 		AutoFake:          true,
 		DNSProtect:        true,
+		SmartMode:         true,
 	}
 }
 
@@ -83,8 +86,13 @@ type Engine struct {
 	lastSNIMu sync.RWMutex
 	lastSNI   string
 
-	rsm  *helloReassembler
-	hops *hopTable
+	rsm   *helloReassembler
+	hops  *hopTable
+	smart *smartTracker
+
+	hopActive    atomic.Bool  // hop sniffer is running
+	smartSignals atomic.Bool  // ServerHellos are observed, so silence means blocked
+	dohOKAt      atomic.Int64 // unix nanoseconds of the last successful DoH answer
 
 	hopHandle Handle
 	dnsHandle Handle
@@ -95,6 +103,7 @@ func NewEngine(cfg EngineConfig) *Engine {
 		config: cfg,
 		rsm:    newHelloReassembler(),
 		hops:   newHopTable(),
+		smart:  newSmartTracker(),
 	}
 }
 
@@ -160,20 +169,19 @@ func (e *Engine) Start() error {
 		filter = "outbound and ((tcp.DstPort == 443 and tcp.PayloadLength > 0) or (tcp.DstPort == 80 and tcp.PayloadLength > 0) or (udp.DstPort == 443))"
 	}
 
+	handle, err := DivertOpen(filter, WINDIVERT_LAYER_NETWORK, 0, 0)
+	if err != nil {
+		// Without the driver nothing is protected, DNS included: never report "active".
+		log.Printf("[Engine] WinDivert driver could not be opened: %v", err)
+		e.kernelDriverActive = false
+		e.statusMessage = "Surucu acilamadi: yonetici olarak calistirin veya antivirusun WinDivert'i engellemedigini kontrol edin"
+		return fmt.Errorf("WinDivert driver could not be opened (run as administrator, check antivirus): %w", err)
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
 	e.cancel = cancel
 	e.running = true
 	e.startTime = time.Now()
-
-	handle, err := DivertOpen(filter, WINDIVERT_LAYER_NETWORK, 0, 0)
-	if err != nil {
-		log.Printf("[Engine] WinDivert driver could not be opened: %v", err)
-		log.Println("[Engine] Continuing in User-Mode DoH Protected Mode. (Run as Administrator for Kernel TCP Fragmentation)")
-		e.handle = InvalidHandle
-		e.kernelDriverActive = false
-		e.statusMessage = "DoH Korumasi Aktif (Kernel icin Yonetici Olarak Baslatin)"
-		return nil
-	}
 
 	e.handle = handle
 	e.kernelDriverActive = true
@@ -193,10 +201,21 @@ func (e *Engine) Start() error {
 	go e.flushLoop(ctx, handle)
 
 	e.hopHandle = InvalidHandle
-	if hh, err := DivertOpen(hopFilter, WINDIVERT_LAYER_NETWORK, 0, WINDIVERT_FLAG_SNIFF); err == nil {
+	e.hopActive.Store(false)
+	e.smartSignals.Store(false)
+	signals := true
+	hh, err := DivertOpen(signalFilter, WINDIVERT_LAYER_NETWORK, 0, WINDIVERT_FLAG_SNIFF)
+	if err != nil {
+		log.Printf("[Engine] Signal sniffer unavailable, falling back to hop sniffer: %v", err)
+		signals = false
+		hh, err = DivertOpen(hopFilter, WINDIVERT_LAYER_NETWORK, 0, WINDIVERT_FLAG_SNIFF)
+	}
+	if err == nil {
 		e.hopHandle = hh
+		e.hopActive.Store(true)
+		e.smartSignals.Store(signals)
 		e.wg.Add(1)
-		go e.hopLoop(ctx, hh)
+		go e.hopLoop(ctx, hh, signals)
 	} else {
 		log.Printf("[Engine] Hop sniffer unavailable: %v", err)
 	}
@@ -207,6 +226,8 @@ func (e *Engine) Start() error {
 			e.dnsHandle = dh
 			e.wg.Add(1)
 			go e.dnsLoop(ctx, dh)
+			// Answers the ISP resolver gave before we started (block pages) stay cached.
+			go flushSystemDNS()
 		} else {
 			log.Printf("[Engine] DNS protection unavailable: %v", err)
 		}
@@ -300,7 +321,13 @@ func (e *Engine) workerLoop(ctx context.Context, handle Handle, workerID int) {
 			continue
 		}
 
-		// 3. Continuation of a ClientHello that spans several TCP segments.
+		// 3. Retransmission of a ClientHello already sent: cut it the same way again.
+		if p, pts := e.rsm.retransmit(packetRaw); p != nil {
+			e.sendCut(handle, p, pts, &addr)
+			continue
+		}
+
+		// 4. Continuation of a ClientHello that spans several TCP segments.
 		if consumed, done := e.rsm.feed(packetRaw); consumed {
 			if done != nil {
 				e.sendHello(handle, done.combined(), &done.addr, done.maxSeg, done.raws)
@@ -308,7 +335,7 @@ func (e *Engine) workerLoop(ctx context.Context, handle Handle, workerID int) {
 			continue
 		}
 
-		// 4. ULTRA-FAST PATH FOR HTTPS DATA:
+		// 5. ULTRA-FAST PATH FOR HTTPS DATA:
 		// If not TLS ClientHello, re-inject immediately with zero memory allocation!
 		isClientHello, _ := isLikelyTLSClientHello(packetRaw)
 		if !isClientHello {
@@ -317,7 +344,7 @@ func (e *Engine) workerLoop(ctx context.Context, handle Handle, workerID int) {
 			continue
 		}
 
-		// 5. GLOBAL ADAPTIVE CLIENTHELLO FRAGMENTATION:
+		// 6. GLOBAL ADAPTIVE CLIENTHELLO FRAGMENTATION:
 		e.processClientHello(handle, packetRaw, &addr)
 	}
 }
@@ -351,10 +378,11 @@ func (e *Engine) flushLoop(ctx context.Context, handle Handle) {
 			return
 		case now := <-t.C:
 			for _, ph := range e.rsm.expired(now) {
-				for _, r := range ph.raws {
-					DivertSend(handle, r, &ph.addr)
-				}
+				e.releaseExpired(handle, ph)
 				atomic.AddUint64(&e.hellosExpired, 1)
+			}
+			if e.smartSignals.Load() {
+				e.smart.expire(now)
 			}
 		}
 	}
@@ -393,8 +421,23 @@ func (e *Engine) sendHello(handle Handle, parsed *ParsedPacket, addr *WinDivertA
 		return
 	}
 
+	hops := e.hops.get(parsed.DstIP)
+	if hops == 0 && e.hopActive.Load() {
+		hops = e.hops.wait(parsed.DstIP, hopWait)
+	}
+
+	level, tiny := 0, false
+	smart := cfg.SmartMode && tlsInfo.SNI != ""
+	if smart {
+		level = e.smart.level(tlsInfo.SNI)
+		cfg, tiny = applyLevel(cfg, level, hops)
+	}
+
 	// Calculate Global Adaptive Split Points (2-byte micro split + SNI split)
 	splitPoints := FindSplitPoints(parsed.Payload, tlsInfo, cfg.SplitPosition)
+	if tiny {
+		splitPoints = tinySplitPoints(parsed.Payload, tlsInfo)
+	}
 	if maxSeg > 0 {
 		splitPoints = limitSegments(splitPoints, len(parsed.Payload), maxSeg)
 	}
@@ -410,7 +453,7 @@ func (e *Engine) sendHello(handle Handle, parsed *ParsedPacket, addr *WinDivertA
 		return
 	}
 
-	packets, nFake := buildSendSequence(parsed, tlsInfo, cfg, fragments, maxSeg, e.hops.get(parsed.DstIP))
+	packets, nFake := buildSendSequence(parsed, tlsInfo, cfg, fragments, maxSeg, hops)
 	// Decoys: mark checksums as already valid so WinDivert/NIC offload leaves them untouched.
 	fakeAddr := *addr
 	fakeAddr.Flags |= 0x20 | 0x40
@@ -426,4 +469,36 @@ func (e *Engine) sendHello(handle Handle, parsed *ParsedPacket, addr *WinDivertA
 	}
 
 	atomic.AddUint64(&e.packetsFragmented, 1)
+	e.rsm.remember(parsed, splitPoints)
+	if smart {
+		e.smart.sent(keyOf(parsed), tlsInfo.SNI, level, time.Now())
+	}
+}
+
+// sendCut sends a segment cut at pts, last piece first; unchanged if there is no cut.
+func (e *Engine) sendCut(handle Handle, p *ParsedPacket, pts []int, addr *WinDivertAddress) {
+	frags, err := SplitTCPPacketMulti(p, pts)
+	if err != nil || len(frags) < 2 {
+		DivertSend(handle, p.Raw, addr)
+		atomic.AddUint64(&e.packetsBypassed, 1)
+		return
+	}
+	for i := len(frags) - 1; i >= 0; i-- {
+		DivertSend(handle, frags[i], addr)
+	}
+	atomic.AddUint64(&e.packetsFragmented, 1)
+}
+
+// releaseExpired sends a held ClientHello whose rest never arrived. Its first segment
+// is still cut at the hostname: sent whole, DPI would read it and reset the connection.
+func (e *Engine) releaseExpired(handle Handle, ph *pendingHello) {
+	pts := []int{2}
+	if off, n := locateSNIPartial(ph.first.Payload); n > 1 && off+n/2 > 2 {
+		pts = append(pts, off+n/2)
+	}
+	e.sendCut(handle, ph.first, pts, &ph.addr)
+	for _, r := range ph.raws[1:] {
+		DivertSend(handle, r, &ph.addr)
+	}
+	e.rsm.remember(ph.first, pts)
 }

@@ -5,6 +5,7 @@ const api = {
   startService: () => ipcRenderer.invoke('api:startService'),
   stopService: () => ipcRenderer.invoke('api:stopService'),
   updateConfig: (cfg: any) => ipcRenderer.invoke('api:updateConfig', cfg),
+  setSmartMode: (enable: boolean) => ipcRenderer.invoke('api:setSmartMode', enable),
   resolveDNS: (domain: string) => ipcRenderer.invoke('api:resolveDNS', domain),
   hideWindow: () => ipcRenderer.send('window:hide'),
   quitApp: () => ipcRenderer.send('app:quit'),

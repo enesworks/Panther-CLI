@@ -44,6 +44,7 @@ interface StatusData {
 export default function App() {
   const [status, setStatus] = useState<StatusData | null>(null);
   const [loading, setLoading] = useState(false);
+  const [startFailed, setStartFailed] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [settingsTab, setSettingsTab] = useState<'features' | 'lang'>('features');
   
@@ -82,6 +83,7 @@ export default function App() {
 
   // Windows Startup State
   const [autoStart, setAutoStart] = useState(false);
+  const [smartMode, setSmartMode] = useState(true);
 
   // Manual Auto-stop timer state: user enters a number + selects unit (sec, min, hour, day)
   const [autoStopVal, setAutoStopVal] = useState<string>(() => {
@@ -121,6 +123,9 @@ export default function App() {
             if (s.autoStart !== undefined) {
               setAutoStart(!!s.autoStart);
             }
+            if (s.smartMode !== undefined) {
+              setSmartMode(!!s.smartMode);
+            }
             if (s.autoStopVal !== undefined) {
               setAutoStopVal(s.autoStopVal);
               localStorage.setItem('panter_auto_stop_val', s.autoStopVal);
@@ -147,6 +152,14 @@ export default function App() {
     setAutoStart(next);
     if (window.panter && typeof (window.panter as any).setAutoStart === 'function') {
       await (window.panter as any).setAutoStart(next);
+    }
+  };
+
+  const handleSmartModeToggle = async () => {
+    const next = !smartMode;
+    setSmartMode(next);
+    if (window.panter && typeof (window.panter as any).setSmartMode === 'function') {
+      await (window.panter as any).setSmartMode(next);
     }
   };
 
@@ -279,8 +292,10 @@ export default function App() {
     try {
       if (isConnected) {
         await window.panter?.stopService();
+        setStartFailed(false);
       } else {
-        await window.panter?.startService();
+        const res = (await window.panter?.startService()) as { success?: boolean } | undefined;
+        setStartFailed(res?.success === false);
       }
       await fetchStatus();
     } catch (err) {
@@ -460,6 +475,12 @@ export default function App() {
           }`} />
         </button>
 
+        {startFailed && !isConnected && (
+          <p role="alert" className="mt-3 max-w-[260px] text-center text-[11px] font-semibold leading-snug text-[#ef4444]">
+            {t('startError')}
+          </p>
+        )}
+
       </div>
 
       {/* Bottom Stats: Duration & Usage Count (Cards no-drag, container draggable) */}
@@ -638,6 +659,36 @@ export default function App() {
                   }`}>
                     <div className={`w-4 h-4 rounded-full bg-white shadow transition-transform ${
                       autoStart ? 'translate-x-4' : 'translate-x-0'
+                    }`} />
+                  </div>
+                </button>
+              </div>
+
+              {/* Smart Mode Toggle */}
+              <div className="pt-2 border-t border-inherit">
+                <button
+                  role="switch"
+                  aria-checked={smartMode}
+                  onClick={handleSmartModeToggle}
+                  className={`w-full p-2.5 rounded-xl border flex items-center justify-between transition-all cursor-pointer text-left ${
+                    isDark 
+                      ? 'bg-[#111620] border-[#1f2634] hover:bg-[#161c28]' 
+                      : 'bg-[#F9FAFB] border-[#E5E7EB] hover:bg-[#F3F4F6]'
+                  }`}
+                >
+                  <span className="min-w-0 pr-2">
+                    <span className={`block text-xs font-bold ${isDark ? 'text-[#FFFFFF]' : 'text-[#111827]'}`}>
+                      {t('smartMode')}
+                    </span>
+                    <span className={`block text-[10px] leading-snug ${isDark ? 'text-[#9CA3AF]' : 'text-[#6B7280]'}`}>
+                      {t('smartModeHint')}
+                    </span>
+                  </span>
+                  <div className={`w-9 h-5 shrink-0 rounded-full transition-colors relative flex items-center px-0.5 ${
+                    smartMode ? 'bg-[#10b981]' : (isDark ? 'bg-[#2b3342]' : 'bg-[#D1D5DB]')
+                  }`}>
+                    <div className={`w-4 h-4 rounded-full bg-white shadow transition-transform ${
+                      smartMode ? 'translate-x-4' : 'translate-x-0'
                     }`} />
                   </div>
                 </button>

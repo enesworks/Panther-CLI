@@ -167,7 +167,16 @@ function createWindow(): BrowserWindow {
 
 // Register IPC handlers
 ipcMain.handle('api:getStatus', () => daemonManager.request('/v1/status'));
-ipcMain.handle('api:startService', () => daemonManager.request('/v1/start', 'POST'));
+ipcMain.handle('api:startService', async () => {
+  // The core starts with defaults every launch: apply the saved choice first.
+  await daemonManager.request('/v1/config', 'POST', { smart_mode: loadSettings().smartMode });
+  return daemonManager.request('/v1/start', 'POST');
+});
+ipcMain.handle('api:setSmartMode', (_event, enable: unknown) => {
+  const smartMode = enable === true;
+  saveSettings({ smartMode });
+  return daemonManager.request('/v1/config', 'POST', { smart_mode: smartMode });
+});
 ipcMain.handle('api:stopService', () => daemonManager.request('/v1/stop', 'POST'));
 
 ipcMain.on('window:hide', () => {
@@ -182,6 +191,7 @@ interface AppSettings {
   autoStopVal: string;
   autoStopUnit: 'sec' | 'min' | 'hour' | 'day';
   usageCount: number;
+  smartMode: boolean;
 }
 
 const defaultSettings: AppSettings = {
@@ -191,6 +201,7 @@ const defaultSettings: AppSettings = {
   autoStopVal: '',
   autoStopUnit: 'min',
   usageCount: 0,
+  smartMode: true,
 };
 
 function getSettingsFilePath(): string {

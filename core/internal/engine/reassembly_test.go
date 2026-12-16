@@ -40,13 +40,16 @@ func TestDecoyTTL(t *testing.T) {
 		ttl    int
 		ok     bool
 	}{
-		{true, 0, 4, true},   // listed, distance unknown
+		{true, 0, 0, false},  // listed, distance unknown: never blind
 		{true, 8, 4, true},   // listed, far
 		{true, 4, 3, true},   // listed, close: shortened
 		{true, 2, 0, false},  // listed, too close
 		{false, 0, 0, false}, // unlisted, unknown: never
 		{false, 5, 4, false}, // unlisted, no margin
 		{false, 6, 4, true},  // unlisted, safe
+	}
+	if _, ok := decoyTTL(EngineConfig{FakeTTL: 1}, true, 9); ok {
+		t.Error("TTL 1 decoy is useless")
 	}
 	for _, c := range cases {
 		ttl, ok := decoyTTL(cfg, c.listed, c.hops)

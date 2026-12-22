@@ -2,7 +2,7 @@
   "name": "panter-stealth",
   "productName": "Panter Stealth",
   "author": "Panther CLI contributors",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "Panter Stealth - Ultra-fast DPI Bypass & Anti-Censorship Client",
   "main": "dist-electron/main/index.js",
   "scripts": {

@@ -1,5 +1,5 @@
 import { app, BrowserWindow, ipcMain, screen } from 'electron';
-import { spawn, execSync } from 'child_process';
+import { spawn, execSync, execFileSync } from 'child_process';
 import * as path from 'path';
 import * as fs from 'fs';
 import { fileURLToPath } from 'url';
@@ -34,6 +34,20 @@ function ensureElevated(): boolean {
 // In packaged distribution (Portable & Setup), always enforce Administrator rights
 if (app.isPackaged && !ensureElevated()) {
   process.exit(0);
+}
+
+// Chromium aborts at startup ("Sandboxed processes cannot read ...") when the app folder inherits a
+// third-party AppContainer ACE without ALL APPLICATION PACKAGES, as %TEMP% does on some PCs.
+// The portable EXE unpacks there, so grant read/execute on our own folder only.
+if (app.isPackaged && process.platform === 'win32') {
+  try {
+    execFileSync('icacls', [path.dirname(process.execPath), '/grant', '*S-1-15-2-1:(OI)(CI)(RX)'], {
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+  } catch (err) {
+    console.error('[Sandbox] Failed to set app folder permissions:', err);
+  }
 }
 
 // Set application identity
